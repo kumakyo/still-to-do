@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#f3f4f8" />
+    <meta name="description" content="A simple offline to-do list for Windows: My Day, lists, steps, due dates, reminders and repeating tasks. Your tasks stay on your PC." />
+    <title>Still To Do</title>
+    <link rel="manifest" href="manifest.webmanifest" />
+    <link rel="icon" href="icons/icon-192.png" />
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <div id="app">
+      <aside id="sidebar">
+        <label class="search">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M11 4a7 7 0 1 0 0 14a7 7 0 0 0 0-14zM20 20l-4-4" /></svg>
+          <input id="search" type="search" autocomplete="off" spellcheck="false" />
+        </label>
+        <nav id="nav"></nav>
+        <div class="side-foot">
+          <button id="new-list" class="side-button">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
+            <span id="new-list-label"></span>
+          </button>
+          <button id="open-settings" class="icon-button"></button>
+        </div>
+      </aside>
+      <div id="scrim"></div>
+      <main id="main">
+        <header id="head"></header>
+        <div id="banner"></div>
+        <form id="add-form">
+          <button id="add-button" type="submit" class="add-plus">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
+          </button>
+          <input id="add-input" type="text" maxlength="255" autocomplete="off" />
+        </form>
+        <div id="tasks" role="list"></div>
+      </main>
+      <aside id="detail" hidden></aside>
+    </div>
+    <div id="print"></div>
+    <div id="toasts"></div>
+    <noscript>Still To Do needs JavaScript to run.</noscript>
+    <script type="module" src="js/main.js"></script>
+  </body>
+</html>
