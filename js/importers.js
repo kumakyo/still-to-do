@@ -3,11 +3,14 @@
 //     warnings: [取り込めなかったものの説明用のコード] }
 // 画面に依存しない (node でそのまま試験できる)。
 import { isYmd, ymd, ymdhm } from "./dates.js";
+import { normalizeBackup } from "./model.js";
 
 const pad = (n) => String(n).padStart(2, "0");
 
 // ---- 形式の判定 ----
 // "backup" (このアプリのバックアップ) / "graph" (Microsoft の形式の JSON) / "ics" / "csv" / "text"
+// .json なのに JSON として読めないもの (途中で切れたバックアップなど) は "broken"。
+// それをテキストとして読むと、中身の 1 行 1 行がタスクになってしまうので、読めないと知らせる
 export function detectFormat(fileName, text) {
   const head = text.replace(/^\uFEFF/, "").trimStart();
   const ext = (fileName.match(/\.([a-z0-9]+)$/i)?.[1] || "").toLowerCase();
@@ -17,9 +20,10 @@ export function detectFormat(fileName, text) {
       if (data && data.app === "still-to-do") return "backup";
       return "graph";
     } catch {
-      return "text";
+      return ext === "json" ? "broken" : "text";
     }
   }
+  if (ext === "json") return "broken";
   if (/^BEGIN:VCALENDAR/i.test(head) || /^BEGIN:VTODO/im.test(head) || ext === "ics") return "ics";
   if (ext === "csv" || ext === "tsv") return "csv";
   if (ext === "txt" || ext === "md") return "text";
@@ -32,13 +36,15 @@ export function detectFormat(fileName, text) {
 
 // ---- このアプリのバックアップ ----
 export function fromBackup(text) {
-  const data = JSON.parse(text.replace(/^\uFEFF/, ""));
-  if (!data || data.app !== "still-to-do" || !Array.isArray(data.tasks)) throw new Error("not-backup");
-  const lists = (data.lists || []).map((l) => ({
+  const raw = JSON.parse(text.replace(/^\uFEFF/, ""));
+  if (!raw || raw.app !== "still-to-do" || !Array.isArray(raw.tasks)) throw new Error("not-backup");
+  // 手で書き換えたファイルなどで項目が欠けていても動くように、先に形を整える
+  const data = { ...raw, ...normalizeBackup(raw) };
+  const lists = data.lists.map((l) => ({
     name: l.name, inbox: l.id === "inbox", color: l.color || "",
     tasks: data.tasks.filter((t) => t.listId === l.id).sort((a, b) => a.order - b.order),
   }));
-  const known = new Set((data.lists || []).map((l) => l.id));
+  const known = new Set(data.lists.map((l) => l.id));
   const orphans = data.tasks.filter((t) => !known.has(t.listId));
   if (orphans.length) lists.push({ name: "", inbox: true, tasks: orphans });
   return { lists, warnings: [], backup: data };
@@ -80,9 +86,13 @@ export function splitPrintedDue(line, today) {
 }
 
 // ---- テキスト (1 行に 1 タスク) ----
-// ・「# 名前」の行はリスト名。「- [x] 題名」「* 題名」「1. 題名」などの記号は外す
-// ・字下げした行は、直前のタスクのステップ
+// ・「# 名前」の行はリスト名。「- [x] 題名」「* 題名」などの記号は外す
+// ・「1. 題名」「2. 題名」と続く番号も外す。番号が続いていない行 (「15. März Zahnarzt」など) は、題名の一部として残す
+// ・字下げした行は、直前のタスクのステップ。全部の行が同じだけ字下げされている場合 (メールなどからの貼り付け) は、その分を無いものとして読む
+// ・行の末尾の「 (!)」は重要、「 (due 2027-01-05)」は期日 (このアプリが書き出したテキストの形)
 // ・today ("YYYY-MM-DD") を渡すと、行の末尾の「Due Mon, November 30」を期日として読む
+const NUMBERED = /^(\d{1,3})[.)]\s+/;
+
 export function fromText(text, fallbackList = "", { today = "" } = {}) {
   const lists = [];
   let list = null;
@@ -91,15 +101,28 @@ export function fromText(text, fallbackList = "", { today = "" } = {}) {
     list = lists.find((l) => l.name === name);
     if (!list) lists.push((list = { name, tasks: [] }));
   };
-  for (const raw of text.replace(/^\uFEFF/, "").split(/\r?\n/)) {
-    if (!raw.trim()) continue;
-    const heading = raw.match(/^#{1,6}\s+(.+?)\s*#*$/);
+  const width = (line) => line.match(/^[ \t]*/)[0].replace(/\t/g, "    ").length;
+  const rows = text.replace(/^\uFEFF/, "").split(/\r?\n/).filter((line) => line.trim());
+  const margin = Math.min(...rows.filter((line) => !/^\s*#{1,6}\s/.test(line)).map(width));
+  const isIndented = (line) => width(line) - (Number.isFinite(margin) ? margin : 0) >= 2;
+  // 番号を外す行: 1 で始まって 2 が続く行と、その続き (字下げした行と、していない行は別々に数える)
+  const numbered = new Set();
+  for (const level of [false, true]) {
+    const items = rows.map((line, index) => ({ index, n: isIndented(line) === level ? +(line.trim().match(NUMBERED)?.[1] ?? NaN) : NaN })).filter((item) => !Number.isNaN(item.n));
+    items.forEach((item, i) => {
+      const starts = item.n === 1 && items[i + 1]?.n === 2;
+      const continues = i > 0 && numbered.has(items[i - 1].index) && item.n === items[i - 1].n + 1;
+      if (starts || continues) numbered.add(item.index);
+    });
+  }
+  for (const [index, raw] of rows.entries()) {
+    const heading = raw.match(/^\s*#{1,6}\s+(.+?)(?:\s+#+)?\s*$/);
     if (heading) {
       useList(heading[1].trim());
       task = null;
       continue;
     }
-    const indented = /^(\t| {2,})/.test(raw);
+    const indented = isIndented(raw);
     let body = raw.trim();
     let done = false;
     const box = body.match(/^(?:[-*+•·]\s+)?\[( |x|X)\]\s*(.*)$/);
@@ -112,7 +135,8 @@ export function fromText(text, fallbackList = "", { today = "" } = {}) {
         done = !"☐□◻○".includes(mark[1]);
         body = mark[2];
       } else {
-        body = body.replace(/^(?:[-*+•·]|\d{1,3}[.)])\s+/, "");
+        body = body.replace(/^[-*+•·]\s+/, "");
+        if (numbered.has(index)) body = body.replace(NUMBERED, "");
       }
     }
     body = body.trim();
@@ -122,7 +146,8 @@ export function fromText(text, fallbackList = "", { today = "" } = {}) {
       task.steps.push({ title: body, done });
       continue;
     }
-    // 書き出したテキストを読み戻せるように、末尾の「 !」(重要) と「 (due 2027-01-05)」を読む
+    // 書き出したテキストを読み戻せるように、末尾の「 (!)」(重要) と「 (due 2027-01-05)」を読む。
+    // (「 !」だけでは重要にしない。フランス語では、ふつうの文でも「!」の前に空白を置くため)
     let important = false;
     let due = "";
     const dueMatch = body.match(/\s+\(due (\d{4}-\d{2}-\d{2})\)$/);
@@ -130,9 +155,9 @@ export function fromText(text, fallbackList = "", { today = "" } = {}) {
       due = dueMatch[1];
       body = body.slice(0, dueMatch.index);
     }
-    if (/\s!$/.test(body)) {
+    if (/\s\(!\)$/.test(body)) {
       important = true;
-      body = body.replace(/\s!$/, "");
+      body = body.replace(/\s+\(!\)$/, "");
     }
     const printed = !due && today ? splitPrintedDue(body, today) : null;
     if (printed) {
@@ -216,11 +241,26 @@ export function guessCsvMapping(header) {
 const DONE_WORDS = ["completed", "complete", "done", "true", "yes", "y", "x", "1", "100", "100%", "checked", "finished", "closed", "erledigt", "terminé", "terminée", "completada", "completado", "completato", "completata", "concluída", "concluído", "완료", "완료됨", "完了"];
 const HIGH_WORDS = ["high", "important", "true", "yes", "y", "1", "urgent", "hoch", "haute", "élevée", "alta", "高", "높음", "重要"];
 
+// Microsoft の形式の期日から、「何日の予定か」を決める。
+// Microsoft は、期日を「利用者の地域の 0 時」として世界共通の時刻 (UTC) で書き出す。この PC の時刻に直して 0 時ちょうどなら、その日。
+// そうでなければ、別の地域で作られたもの (旅行中や、PC の地域の設定が違う) なので、12 時間足した UTC の日付にする
+// (UTC-12 から UTC+12 までの地域の 0 時が、元の日付に戻る)。
+// ほかのアプリの iCalendar や CSV の日時は「その時刻が期限」という意味なので、この決め方は使わず、この PC の時刻に直すだけにする
+function dayOf(date) {
+  if (date.getHours() === 0 && date.getMinutes() === 0) return ymd(date);
+  return new Date(date.getTime() + 12 * 3600000).toISOString().slice(0, 10);
+}
+
 // 日付の文字列を読む。order は "mdy" か "dmy" (3/4/2027 のような書き方をどちらで読むか)。
 // { date: "YYYY-MM-DD", time: "HH:MM" または "" } を返す。読めなければ null
 export function parseDate(value, order = "mdy") {
-  const text = String(value || "").trim();
+  let text = String(value || "").trim();
   if (!text) return null;
+  // 午前・午後の書き方をそろえる: 「p. m.」(スペイン語など) → PM、日付や時刻の前に置く「오후」「午後」→ 後ろの PM
+  text = text.replace(/\b([ap])\.?\s?m\.?(?=$|[\s,])/i, (_, c) => `${c.toUpperCase()}M`);
+  const early = /오전|午前|上午/.test(text);
+  const late = /오후|午後|下午/.test(text);
+  if (early || late) text = `${text.replace(/오전|午前|上午|오후|午後|下午/g, " ").replace(/\s+/g, " ").trim()} ${late ? "PM" : "AM"}`;
   const make = (y, m, d, hh, mm, ampm) => {
     if (y < 100) y += 2000;
     const date = `${y}-${pad(m)}-${pad(d)}`;
@@ -240,10 +280,11 @@ export function parseDate(value, order = "mdy") {
     const date = new Date(text.replace(/(\.\d{3})\d+/, "$1"));
     if (!Number.isNaN(date.getTime())) return { date: ymd(date), time: ymdhm(date).slice(11) };
   }
-  let m = text.match(new RegExp(String.raw`^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})` + clock));
+  // 「2027. 1. 5.」(韓国語の表示) のように、区切りのあとに空白が入る書き方も読む
+  let m = text.match(new RegExp(String.raw`^(\d{4})\s?[-/.]\s?(\d{1,2})\s?[-/.]\s?(\d{1,2})\.?` + clock));
   if (m) return make(+m[1], +m[2], +m[3], m[4], m[5], m[6]);
-  m = text.match(/^(\d{4})年\s*(\d{1,2})月\s*(\d{1,2})日/);
-  if (m) return make(+m[1], +m[2], +m[3]);
+  m = text.match(new RegExp(String.raw`^(\d{4})年\s*(\d{1,2})月\s*(\d{1,2})日` + clock));
+  if (m) return make(+m[1], +m[2], +m[3], m[4], m[5], m[6]);
   m = text.match(new RegExp(String.raw`^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2,4})` + clock));
   if (m) return order === "dmy" ? make(+m[3], +m[2], +m[1], m[4], m[5], m[6]) : make(+m[3], +m[1], +m[2], m[4], m[5], m[6]);
   // 「Jan 5, 2027」「5 January 2027」のように月の名前 (英語) が入っている書き方
@@ -286,7 +327,8 @@ export function fromCsv(rows, mapping, { dateOrder = "mdy", fallbackList = "" } 
   const lists = [];
   const warnings = [];
   let badDates = 0;
-  const cell = (row, field) => (mapping[field] >= 0 ? String(row[mapping[field]] ?? "").trim() : "");
+  // 先頭の ' は、表計算ソフトに数式と読ませないために書き出しで付けたもの (exporters.js) なので外す
+  const cell = (row, field) => (mapping[field] >= 0 ? String(row[mapping[field]] ?? "").trim().replace(/^'(?=[=+\-@])/, "") : "");
   for (const row of rows.slice(1)) {
     const title = cell(row, "title");
     if (!title) continue;
@@ -309,7 +351,7 @@ export function fromCsv(rows, mapping, { dateOrder = "mdy", fallbackList = "" } 
     if (created) task.created = new Date(`${created.date}T${created.time || "12:00"}`).getTime();
     task.repeat = repeatFromCode(cell(row, "repeat"));
     for (const line of cell(row, "steps").split(/\r?\n/)) {
-      const m = line.trim().match(/^\[( |x|X)\]\s*(.+)$/);
+      const m = line.trim().replace(/^'(?=[=+\-@])/, "").match(/^\[( |x|X)\]\s*(.+)$/);
       if (m) task.steps.push({ title: m[2], done: m[1] !== " " });
       else if (line.trim()) task.steps.push({ title: line.trim(), done: false });
     }
@@ -324,7 +366,8 @@ export function fromCsv(rows, mapping, { dateOrder = "mdy", fallbackList = "" } 
 }
 
 // ---- iCalendar (.ics) の VTODO ----
-const icsUnescape = (text) => text.replace(/\\n/gi, "\n").replace(/\\([,;\\])/g, "$1");
+// 前から順に 1 回で読む (「\n」を先に全部改行にすると、「C:\new」を表す「C:\\new」の後ろ半分まで改行になってしまう)
+const icsUnescape = (text) => text.replace(/\\([\\,;nN])/g, (_, c) => (c === "n" || c === "N" ? "\n" : c));
 
 function icsDate(value) {
   const m = String(value).match(/^(\d{4})(\d{2})(\d{2})(?:T(\d{2})(\d{2})(\d{2})?(Z)?)?/);
@@ -411,9 +454,10 @@ function graphDate(value) {
   const raw = String(value.dateTime).replace(/(\.\d{3})\d+/, "$1");
   if (!value.timeZone || value.timeZone === "UTC") {
     // UTC で入っている。期日は「利用者の地域の 0 時」を UTC に直した値なので、この PC の時刻に戻すと元の日付になる
+    // (別の地域で作られたタスクの期日は day を使う。dayOf を参照)
     const date = new Date(/Z$/.test(raw) ? raw : `${raw}Z`);
     if (Number.isNaN(date.getTime())) return null;
-    return { date: ymd(date), time: ymdhm(date).slice(11), stamp: date.getTime() };
+    return { date: ymd(date), time: ymdhm(date).slice(11), stamp: date.getTime(), day: dayOf(date) };
   }
   const m = raw.match(/^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})/);
   if (!m || !isYmd(m[1])) return null;
@@ -484,7 +528,7 @@ export function fromGraph(input) {
         done: item.status === "completed",
         completedAt: completed?.stamp || 0,
         important: item.importance === "high",
-        due: due?.date || "",
+        due: due?.day || due?.date || "",
         remind: remind ? `${remind.date}T${remind.time || "09:00"}` : "",
         repeat: graphRepeat(item.recurrence, counts),
         steps: (item.checklistItems?.value || item.checklistItems || []).map((s) => ({ title: s.displayName || "", done: !!s.isChecked })),

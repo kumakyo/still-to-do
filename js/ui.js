@@ -20,6 +20,12 @@ export function h(tag, props, ...children) {
   return el;
 }
 
+// el の中身を入れ替える。h() と同じく、null と false は飛ばす
+// (replaceChildren にそのまま渡すと「null」という文字が画面に出てしまう)
+export function setChildren(el, ...children) {
+  el.replaceChildren(...children.flat(Infinity).filter((child) => child !== null && child !== undefined && child !== false));
+}
+
 // 歯車の形 (8 枚歯) を計算で作る
 function gear() {
   const point = (deg, r) => {
@@ -62,6 +68,8 @@ const ICONS = {
   lock: "M8 11V8a4 4 0 0 1 8 0v3M6 11h12v9H6z",
   steps: "M4 6.5l1.5 1.5L8 5.5M11 7h9M4 12.5l1.5 1.5L8 11.5M11 13h9M4 18.5l1.5 1.5L8 17.5M11 19h9",
   folder: "M3 7a1 1 0 0 1 1-1h5l2 2h9a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z",
+  up: "M12 19V5M6 11l6-6 6 6",
+  down: "M12 5v14M6 13l6 6 6-6",
 };
 
 const SVG = "http://www.w3.org/2000/svg";
@@ -153,9 +161,19 @@ export function showMenu(items, { x, y, anchor } = {}) {
 }
 
 // ---- お知らせ (画面の下に数秒出す) ----
-// action: { label, run } を渡すと、ボタン (「元に戻す」など) を付ける
-export function toast(message, { error = false, action = null, ms = 0 } = {}) {
+// お知らせの置き場所。ダイアログが開いている間は、いちばん手前のダイアログの中に置く
+// (ダイアログの外にあるものは後ろに隠れ、押すこともできないため)
+function placeToasts() {
   const box = document.getElementById("toasts");
+  const dialogs = document.querySelectorAll("dialog[open]");
+  const home = dialogs.length ? dialogs[dialogs.length - 1] : document.body;
+  if (box.parentNode !== home) home.append(box);
+  return box;
+}
+
+// action: { label, run } を渡すと、ボタン (「元に戻す」など) を付ける。消すときは、返した要素の remove() を呼ぶ
+export function toast(message, { error = false, action = null, ms = 0 } = {}) {
+  const box = placeToasts();
   const el = h("div", { class: `toast${error ? " error" : ""}`, role: error ? "alert" : "status" }, h("span", null, message));
   const remove = () => el.remove();
   if (action) {
@@ -172,7 +190,7 @@ export function toast(message, { error = false, action = null, ms = 0 } = {}) {
   el.append(h("button", { class: "icon-button toast-close", "aria-label": t("common.close"), onclick: remove }, icon("x")));
   box.append(el);
   while (box.children.length > 3) box.firstChild.remove();
-  setTimeout(remove, ms || (action ? 8000 : error ? 9000 : 4000));
+  setTimeout(remove, ms || (action ? 10000 : error ? 9000 : 4000));
   return el;
 }
 
@@ -187,7 +205,9 @@ export function openDialog({ title, wide = false, build, onClose }) {
     if (closed) return;
     closed = true;
     if (dialog.open) dialog.close();
+    if (dialog.contains(document.getElementById("toasts"))) document.body.append(document.getElementById("toasts"));
     dialog.remove();
+    placeToasts();
     onClose?.();
   };
   dialog.append(
@@ -207,6 +227,7 @@ export function openDialog({ title, wide = false, build, onClose }) {
   });
   document.body.append(dialog);
   dialog.showModal();
+  placeToasts(); // 出ている最中のお知らせ (「元に戻す」など) を、ダイアログの手前に移す
   return dialog;
 }
 

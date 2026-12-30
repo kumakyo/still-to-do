@@ -21,6 +21,9 @@ export function toCsv(data, listName) {
     const text = String(value ?? "");
     return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
   };
+  // 題名やメモが = + - @ で始まると、表計算ソフトが数式として実行してしまう。先頭に ' を付けて文字として読ませる
+  // (取り込みでは外す)
+  const safe = (value) => (/^[=+\-@\t\r]/.test(String(value ?? "")) ? `'${value}` : value);
   const stamp = (ms) => {
     if (!ms) return "";
     const d = new Date(ms);
@@ -30,10 +33,10 @@ export function toCsv(data, listName) {
   for (const list of grouped(data, listName)) {
     for (const t of list.tasks) {
       rows.push([
-        list.name, t.title, t.done ? "Completed" : "Not started", t.important ? "Yes" : "No", t.due,
+        safe(list.name), safe(t.title), t.done ? "Completed" : "Not started", t.important ? "Yes" : "No", t.due,
         t.remind.replace("T", " "), repeatToCode(t.repeat),
         t.steps.map((s) => `[${s.done ? "x" : " "}] ${s.title}`).join("\n"),
-        t.notes, stamp(t.created), stamp(t.completedAt),
+        safe(t.notes), stamp(t.created), stamp(t.completedAt),
       ]);
     }
   }
@@ -47,7 +50,7 @@ export function toMarkdown(data, listName) {
     if (!list.tasks.length) continue;
     out.push(`# ${list.name}`, "");
     for (const t of list.tasks) {
-      out.push(`- [${t.done ? "x" : " "}] ${t.title}${t.important ? " !" : ""}${t.due ? ` (due ${t.due})` : ""}`);
+      out.push(`- [${t.done ? "x" : " "}] ${t.title}${t.important ? " (!)" : ""}${t.due ? ` (due ${t.due})` : ""}`);
       for (const s of t.steps) out.push(`    - [${s.done ? "x" : " "}] ${s.title}`);
     }
     out.push("");

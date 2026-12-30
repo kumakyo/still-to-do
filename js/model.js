@@ -8,7 +8,8 @@
 //   remind   通知する日時 (YYYY-MM-DDTHH:MM)。無ければ ""
 //   reminded 通知を出し終えた remind の値 (同じ通知を 2 度出さないため)
 //   repeat   繰り返し。dates.js の nextOccurrence を参照。無ければ null
-import { addDays, diffDays, nextOccurrenceFrom, parseYmdhm, ymd, ymdhm } from "./dates.js";
+//   repeated, nextId, nextDue  繰り返しのタスクを完了したときだけ付く (完了を取り消したときに元へ戻すための控え)
+import { addDays, diffDays, isYmd, nextOccurrenceFrom, ymd, ymdhm } from "./dates.js";
 
 export const INBOX = "inbox"; // 最初からある「Tasks」リスト。消せない
 export const SMART_VIEWS = ["myday", "important", "planned", "all", "completed"];
@@ -135,6 +136,12 @@ export class Model {
     // 繰り返しは期日が要る。期日が無ければ今日から始める
     if (patch.repeat && !(patch.due ?? task.due)) patch = { ...patch, due: this.today() };
     if ("due" in patch && !patch.due && !("repeat" in patch)) patch = { ...patch, repeat: null };
+    // 期日を別の日に変えたら、毎月・毎年の繰り返しの「何日か」もその日に合わせる (前の日付のまま繰り返さないように)
+    const repeat = "repeat" in patch ? patch.repeat : task.repeat;
+    const monthly = repeat && (repeat.unit === "month" || repeat.unit === "year");
+    if (monthly && patch.due && patch.due !== task.due && !("repeat" in patch)) {
+      patch = { ...patch, repeat: { ...repeat, anchor: Number(patch.due.slice(8, 10)) } };
+    }
     Object.assign(task, patch);
     this._putTask(task);
     this._emit();
@@ -147,21 +154,38 @@ export class Model {
     if (task.done) {
       task.done = false;
       task.completedAt = 0;
+      // 繰り返しのタスクの完了を取り消したとき: 完了で作った次の回のタスクがそのまま残っていれば消して、繰り返しを元に戻す
+      // (押し間違いの取り消しで、同じタスクが 2 つになったり、繰り返しが外れたりしないように)。
+      // 次の回のタスクに手を入れてあった場合は、それを残す (繰り返しはそちらが持っている)
+      if (task.repeated) {
+        const successor = this.tasks.get(task.nextId);
+        const untouched = successor && !successor.done && successor.due === task.nextDue
+          && successor.title === task.title && successor.notes === task.notes && successor.listId === task.listId
+          && successor.steps.length === task.steps.length && successor.steps.every((s) => !s.done)
+          && JSON.stringify(successor.repeat) === JSON.stringify(task.repeated);
+        if (untouched) {
+          this.tasks.delete(successor.id);
+          this.store?.remove("tasks", successor.id);
+        }
+        if (untouched || !successor) task.repeat = task.repeated;
+        delete task.repeated;
+        delete task.nextId;
+        delete task.nextDue;
+      }
     } else {
       const now = this.now();
       if (task.repeat) {
         const from = task.due || this.today();
         const due = nextOccurrenceFrom(from, task.repeat, this.today());
-        let remind = "";
-        if (task.remind) {
-          const date = parseYmdhm(task.remind);
-          date.setDate(date.getDate() + diffDays(from, due));
-          remind = ymdhm(date);
-        }
+        // 通知は、同じ時刻のまま日付だけ進める (日時として足すと、夏時間の切り替わりで時刻がずれる)
+        const remind = task.remind ? addDays(task.remind.slice(0, 10), diffDays(from, due)) + task.remind.slice(10) : "";
         next = {
           ...task, id: uid(), due, remind, reminded: "", myDay: "", created: now.getTime(),
           steps: task.steps.map((s) => ({ ...s, id: uid(), done: false })),
         };
+        task.repeated = task.repeat; // 完了を取り消したときに戻せるように覚えておく
+        task.nextId = next.id;
+        task.nextDue = next.due;
         task.repeat = null; // 完了した回は、もう繰り返さない
       }
       task.done = true;
@@ -260,7 +284,7 @@ export class Model {
       alpha: (a, b) => a.title.localeCompare(b.title, undefined, { sensitivity: "base", numeric: true }) || byOrder(a, b),
       created: (a, b) => b.created - a.created,
     };
-    const sorter = sorters[sort] || (view === "planned" ? byDue : view === "myday" || this.lists.has(view) ? byOrder : sorters.created);
+    const sorter = sorters[sort] || (view === "planned" ? byDue : view === "myday" || view === "all" || this.lists.has(view) ? byOrder : sorters.created);
     const byDone = (a, b) => b.completedAt - a.completedAt;
 
     const words = search.toLowerCase().split(/\s+/).filter(Boolean);
@@ -366,11 +390,13 @@ export class Model {
   }
 
   // 取り込み。data = { lists: [{ name, inbox?, color?, tasks: [{ title, … }] }] } (importers.js が作る形)
-  // 同じ名前のリストがあればそこへ足す。同じリストに同じ題名・期日・完了状態のタスクがあれば飛ばす
-  // (同じファイルを 2 回取り込んでも増えないように)。{ lists, tasks, skipped } を返す
+  // 同じ名前のリストがあればそこへ足す。取り込む前からそのリストに同じ題名・期日のタスクがあれば飛ばす
+  // (同じファイルを 2 回取り込んでも増えないように。取り込んだあとで完了にしたタスクも、もう一度は入らない)。
+  // 1 つのファイルの中に同じ題名のタスクが複数あるのは、別々のタスクとしてそのまま入れる。
+  // { lists, tasks, skipped } を返す
   importData(data, { inboxNames = [] } = {}) {
     const stats = { lists: 0, tasks: 0, skipped: 0 };
-    const key = (t) => `${clean(t.title).toLowerCase()}|${t.due || ""}|${t.done ? 1 : 0}`;
+    const key = (t) => `${clean(t.title).toLowerCase()}|${t.due || ""}`;
     const inboxSet = new Set(["tasks", ...inboxNames.map((n) => n.toLowerCase())]);
     const byName = new Map(this.customLists().map((l) => [l.name.toLowerCase(), l]));
     let stamp = this.now().getTime();
@@ -405,7 +431,6 @@ export class Model {
           stats.skipped++;
           continue;
         }
-        existing.add(key(task));
         this.tasks.set(task.id, task);
         this.store?.put("tasks", task);
         stats.tasks++;
@@ -416,20 +441,60 @@ export class Model {
     return stats;
   }
 
-  // バックアップから元に戻す (今の中身を全部入れ替える)
+  // バックアップから元に戻す (今の中身を全部入れ替える)。
+  // 先に中身を確かめて形を整える。バックアップとして読めなければ、今の中身には触らずにエラーにする
   replaceAll(backup) {
+    const { lists, tasks } = normalizeBackup(backup, this.now().getTime());
     for (const id of this.tasks.keys()) this.store?.remove("tasks", id);
     for (const id of this.lists.keys()) this.store?.remove("lists", id);
     this.lists = new Map();
     this.tasks = new Map();
-    for (const list of backup.lists || []) this._putList({ ...list });
+    for (const list of lists) this._putList(list);
     if (!this.lists.has(INBOX)) this._putList({ id: INBOX, name: "", color: "", order: -1, created: this.now().getTime() });
-    for (const task of backup.tasks || []) {
-      const copy = { ...task };
-      if (!this.lists.has(copy.listId)) copy.listId = INBOX;
-      this.tasks.set(copy.id, copy);
-      this.store?.put("tasks", copy);
+    for (const task of tasks) {
+      if (!this.lists.has(task.listId)) task.listId = INBOX;
+      this.tasks.set(task.id, task);
+      this.store?.put("tasks", task);
     }
     this._emit();
   }
+}
+
+// バックアップの中身を確かめ、足りない項目を補って { lists, tasks } を返す。バックアップの形でなければエラー。
+// (手で書き換えたファイルや、途中で切れたファイルを読んでも、アプリが動かなくならないようにする)
+export function normalizeBackup(backup, stamp = Date.now()) {
+  if (!backup || typeof backup !== "object" || !Array.isArray(backup.tasks)) throw new Error("not-backup");
+  const text = (value) => (typeof value === "string" ? value : "");
+  const number = (value, fallback) => (Number.isFinite(value) ? value : fallback);
+  const ids = new Set();
+  const freshId = (value) => {
+    const id = typeof value === "string" && value && !ids.has(value) ? value : uid();
+    ids.add(id);
+    return id;
+  };
+  const lists = [];
+  for (const [index, l] of (Array.isArray(backup.lists) ? backup.lists : []).entries()) {
+    if (!l || typeof l !== "object" || typeof l.id !== "string" || !l.id || ids.has(l.id)) continue;
+    if (l.id !== INBOX && !clean(l.name)) continue;
+    ids.add(l.id);
+    lists.push({ ...l, name: l.id === INBOX ? "" : clean(l.name), color: LIST_COLORS.includes(l.color) ? l.color : "", order: number(l.order, index), created: number(l.created, stamp) });
+  }
+  const tasks = [];
+  for (const [index, t] of backup.tasks.entries()) {
+    if (!t || typeof t !== "object" || !clean(t.title)) continue;
+    const due = isYmd(text(t.due)) ? t.due : "";
+    const remind = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(text(t.remind)) && isYmd(t.remind.slice(0, 10)) ? t.remind : "";
+    const repeat = t.repeat && typeof t.repeat === "object" && ["day", "week", "month", "year"].includes(t.repeat.unit) && due
+      ? { ...t.repeat, every: Math.max(1, Math.floor(number(t.repeat.every, 1))) } : null;
+    tasks.push({
+      ...t,
+      id: freshId(t.id), listId: text(t.listId) || INBOX, title: clean(t.title), notes: text(t.notes),
+      done: !!t.done, completedAt: t.done ? number(t.completedAt, stamp) : 0, important: !!t.important,
+      myDay: isYmd(text(t.myDay)) ? t.myDay : "", due, remind, reminded: text(t.reminded), repeat,
+      steps: (Array.isArray(t.steps) ? t.steps : []).filter((st) => st && clean(st.title)).map((st) => ({ id: freshId(st.id), title: clean(st.title), done: !!st.done })),
+      order: number(t.order, index), created: number(t.created, stamp), modified: number(t.modified, stamp),
+    });
+  }
+  if (backup.tasks.length && !tasks.length) throw new Error("not-backup");
+  return { lists, tasks };
 }

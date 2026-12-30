@@ -8,12 +8,16 @@ import { detectFormat, fromBackup, fromCsv, fromGraph, fromIcs, fromText, guessC
 import { INBOX } from "./model.js";
 import { db } from "./db.js";
 import { license } from "./store.js";
-import { confirmDialog, h, icon, openDialog, saveFile, toast } from "./ui.js";
+import { confirmDialog, h, icon, openDialog, saveFile, setChildren, toast } from "./ui.js";
 
 // ---- ファイルを読む ----
-// 文字コードは UTF-8 を先に試す。UTF-8 として読めなければ、Windows の古い文字コード (Outlook の CSV など) として読む
+// 文字コードは UTF-8 を先に試す。UTF-8 として読めなければ、Windows の古い文字コード (Outlook の CSV など) として読む。
+// 先頭に UTF-16 の印があるもの (メモ帳の「Unicode」や、Excel の「Unicode テキスト」) は UTF-16 として読む
 async function readText(file) {
   const bytes = await file.arrayBuffer();
+  const head = new Uint8Array(bytes.slice(0, 2));
+  if (head[0] === 0xff && head[1] === 0xfe) return new TextDecoder("utf-16le").decode(bytes);
+  if (head[0] === 0xfe && head[1] === 0xff) return new TextDecoder("utf-16be").decode(bytes);
   try {
     return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
   } catch {
@@ -68,7 +72,12 @@ async function replaceWithBackup(ctx, data, close) {
     yes: t("file.restoreButton"), danger: true,
   });
   if (!ok) return;
-  ctx.model.replaceAll(data);
+  try {
+    ctx.model.replaceAll(data);
+  } catch {
+    toast(t("file.notBackup"), { error: true }); // 今の中身には触っていない
+    return;
+  }
   ctx.setView("myday");
   close?.();
   toast(t("file.restored"));
@@ -96,7 +105,7 @@ export function openSettings(ctx) {
     title: t("settings.title"), wide: true,
     build: (close, dialog) => {
       const body = h("div", { class: "settings" });
-      const redraw = () => body.replaceChildren(...sections());
+      const redraw = () => setChildren(body, ...sections());
       const section = (title, ...children) => h("section", null, h("h3", null, title), children);
       const row = (label, control) => h("label", { class: "setting-row" }, h("span", null, label), control);
 
@@ -146,6 +155,7 @@ export function openSettings(ctx) {
             row(t("settings.language"), h("select", { class: "select", onchange: async (event) => {
               await ctx.changeLang(event.target.value);
               dialog.querySelector(".dialog-head h2").textContent = t("settings.title");
+              dialog.querySelector(".dialog-head .icon-button").setAttribute("aria-label", t("common.close"));
               redraw();
             } },
             h("option", { value: "", selected: !settings.lang }, t("settings.languageAuto")),
@@ -239,7 +249,7 @@ export function showUpgrade(ctx, reason) {
             } else draw(t("pro.notFound"));
           } }, t("pro.restore")));
         }
-        body.replaceChildren(
+        setChildren(body,
           reason ? h("p", { class: "dialog-text" }, t(`pro.reason.${reason}`, { n: FREE_LISTS })) : null,
           h("ul", { class: "features" }, ["lists", "auto", "print", "color", "export"].map((key) => h("li", null, icon("check"), t(`pro.feature.${key}`)))),
           ...actions,
@@ -286,7 +296,7 @@ export function openImport(ctx, start = null) {
 
       const showPreview = (data, extra = []) => {
         const count = summarize(data).tasks;
-        body.replaceChildren(
+        setChildren(body,
           ...extra,
           ...previewNodes(ctx, data),
           h("div", { class: "dialog-buttons" },
@@ -308,14 +318,14 @@ export function openImport(ctx, start = null) {
         const refresh = () => {
           data = fromCsv(rows, mapping, { dateOrder });
           const count = summarize(data).tasks;
-          preview.replaceChildren(
+          setChildren(preview,
             ...previewNodes(ctx, data),
             h("div", { class: "dialog-buttons" },
               backButton(),
               count ? h("button", { class: "button primary", onclick: () => runImport(ctx, data, close) }, tn("import.button", count)) : null));
         };
         const fields = ["title", "list", "due", "notes", "done", "completedAt", "important", "remind"];
-        body.replaceChildren(
+        setChildren(body,
           h("h3", null, t("import.columns")),
           h("div", { class: "mapping" },
             fields.map((field) => h("label", { class: "setting-row" }, h("span", null, t(`import.col.${field}`)),
@@ -343,9 +353,10 @@ export function openImport(ctx, start = null) {
         try {
           const text = await readText(file);
           const format = detectFormat(file.name, text);
+          if (format === "broken") throw new Error("broken");
           if (format === "backup") {
             const data = fromBackup(text);
-            body.replaceChildren(
+            setChildren(body,
               h("p", { class: "dialog-text" }, t("import.backupFound", { date: data.backup.exported ? ctx.fmtStamp(new Date(data.backup.exported).getTime()) : "?" })),
               ...previewNodes(ctx, data),
               h("div", { class: "dialog-buttons" },
@@ -369,7 +380,7 @@ export function openImport(ctx, start = null) {
         const current = ctx.model.lists.has(ctx.app.view) ? ctx.app.view : INBOX;
         const area = h("textarea", { class: "paste", rows: 10, "aria-label": t("import.pasteLabel") });
         const target = h("select", { class: "select" }, lists.map((l) => h("option", { value: l.id, selected: l.id === current }, ctx.listName(l))));
-        body.replaceChildren(
+        setChildren(body,
           h("p", { class: "muted" }, t("import.pasteLabel")),
           area,
           h("label", { class: "setting-row" }, h("span", null, t("import.pasteInto")), target),
@@ -388,7 +399,7 @@ export function openImport(ctx, start = null) {
         h("span", { class: "choice-icon" }, icon(iconName)), h("span", { class: "choice-text" }, h("strong", null, title), h("span", null, hint)));
 
       function showStart() {
-        body.replaceChildren(
+        setChildren(body,
           h("p", { class: "dialog-text" }, t("import.intro")),
           h("div", { class: "choices" },
             graphEnabled() ? choice("home", t("import.ms"), t("import.msHint"), () => beginSignIn().catch((e) => toast(t("import.msFailed", { error: e.message }), { error: true }))) : null,
@@ -405,7 +416,7 @@ export function openImport(ctx, start = null) {
       else if (start?.progress) {
         // Microsoft アカウントから読んでいる途中
         const line = h("p", { class: "dialog-text" }, t("import.msProgress", { done: 0, total: "…" }));
-        body.replaceChildren(line, h("progress", { class: "progress" }));
+        setChildren(body, line, h("progress", { class: "progress" }));
         start.progress((done, total) => (line.textContent = t("import.msProgress", { done, total })))
           .then((data) => body.isConnected && showPreview(data))
           .catch((e) => {

@@ -7,7 +7,7 @@ import { handleSignInReturn, openImport, openSettings, saveBackupFile, showUpgra
 import { lang, pickLang, setLang, t, tn } from "./i18n.js";
 import { INBOX, LIST_COLORS, Model, SMART_VIEWS } from "./model.js";
 import { isLocal, license } from "./store.js";
-import { closeMenu, confirmDialog, h, icon, promptDialog, showMenu, toast } from "./ui.js";
+import { closeMenu, confirmDialog, h, icon, promptDialog, setChildren, showMenu, toast } from "./ui.js";
 
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
@@ -97,6 +97,7 @@ function fmtRepeat(repeat) {
 
 // ---- 画面の切り替え ----
 function setView(view, { keepSearch = false } = {}) {
+  flushDetail();
   if (!SMART_VIEWS.includes(view) && !model.lists.has(view)) view = "myday";
   app.view = view;
   app.selected = null;
@@ -111,10 +112,51 @@ function setView(view, { keepSearch = false } = {}) {
   $("tasks").scrollTop = 0;
 }
 
-function select(id) {
+// タスクを選んで右側に詳細を出す (id が null なら閉じる)。
+// focus: キーボードで開いたときは、詳細の題名へ移る。詳細の中から閉じたときは、元の行へ戻る
+function select(id, { focus = false } = {}) {
+  flushDetail();
+  const previous = app.selected;
+  const wasInside = $("detail").contains(document.activeElement);
   app.selected = id;
   renderTasks();
   renderDetail();
+  if (id && focus) $("detail").querySelector('[data-focus="title"]')?.focus();
+  else if (!id && previous && wasInside) $("tasks").querySelector(`.task[data-id="${previous}"]`)?.focus();
+}
+
+// 詳細の入力欄に、まだ保存していない文字があれば保存する
+// (欄を離れないまま、画面を切り替えたりアプリを閉じたりしたときに、打った文字が消えないように)
+function flushDetail() {
+  const panel = $("detail");
+  const el = document.activeElement;
+  const key = el?.dataset?.focus;
+  const task = key && panel.contains(el) ? model.tasks.get(panel.dataset.id) : null;
+  if (!task) return;
+  const tidy = (text) => text.replace(/\s+/g, " ").trim();
+  if (key === "title") {
+    if (tidy(el.value) && tidy(el.value) !== task.title) model.updateTask(task.id, { title: el.value });
+  } else if (key === "notes") {
+    if (el.value !== task.notes) model.updateTask(task.id, { notes: el.value });
+  } else if (key.startsWith("step-")) {
+    const step = task.steps.find((s) => `step-${s.id}` === key);
+    if (step && tidy(el.value) && tidy(el.value) !== step.title) model.updateStep(task.id, step.id, { title: el.value });
+  }
+}
+
+// 「元に戻す」付きのお知らせ。出したあと 1 分間は、Ctrl+Z でも元に戻せる
+let lastUndo = null;
+function undoToast(message, run) {
+  const entry = {
+    at: Date.now(),
+    run: () => {
+      if (lastUndo === entry) lastUndo = null;
+      entry.el?.remove();
+      run();
+    },
+  };
+  entry.el = toast(message, { action: { label: t("common.undo"), run: entry.run } });
+  lastUndo = entry;
 }
 
 function openTask(id) {
@@ -142,7 +184,7 @@ function deleteTask(id) {
   if (!removed) return;
   if (app.selected === id) app.selected = null;
   renderDetail();
-  toast(t("task.deleted"), { action: { label: t("common.undo"), run: () => model.restoreTask(removed) } });
+  undoToast(t("task.deleted"), () => model.restoreTask(removed));
 }
 
 function toggleMyDay(task) {
@@ -178,7 +220,7 @@ async function deleteList(id) {
   if (!ok) return;
   const removed = model.deleteList(id);
   if (app.view === id) setView(INBOX);
-  toast(t("list.deleted", { name: list.name }), { action: { label: t("common.undo"), run: () => model.restoreList(removed) } });
+  undoToast(t("list.deleted", { name: list.name }), () => model.restoreList(removed));
 }
 
 function setListColor(id, color) {
@@ -206,7 +248,7 @@ function listMenuItems(id) {
       label: t("list.clearDone"), icon: "trash",
       run: () => {
         const removed = model.clearCompleted(id);
-        toast(tn("list.cleared", removed.length), { action: { label: t("common.undo"), run: () => model.restoreTasks(removed) } });
+        undoToast(tn("list.cleared", removed.length), () => model.restoreTasks(removed));
       },
     },
     custom && "-",
@@ -236,8 +278,8 @@ function taskMenu(event, task) {
     { label: t("task.dueTomorrow"), icon: "calendar", run: () => model.updateTask(task.id, { due: addDays(today, 1) }) },
     task.due && { label: t("task.removeDue"), icon: "x", run: () => model.updateTask(task.id, { due: "" }) },
     "-",
-    reorder && index > 0 && { label: t("task.moveUp"), run: () => model.moveTask(task.id, siblings[index - 1].id) },
-    reorder && index >= 0 && index < siblings.length - 1 && { label: t("task.moveDown"), run: () => model.moveTask(task.id, siblings[index + 1].id, true) },
+    reorder && index > 0 && { label: t("task.moveUp"), icon: "up", run: () => model.moveTask(task.id, siblings[index - 1].id) },
+    reorder && index >= 0 && index < siblings.length - 1 && { label: t("task.moveDown"), icon: "down", run: () => model.moveTask(task.id, siblings[index + 1].id, true) },
     lists.length > 0 && {
       label: t("task.moveTo"), icon: "list",
       run: () => showMenu(lists.map((l) => ({ label: listName(l), icon: l.id === INBOX ? "home" : "list", run: () => model.updateTask(task.id, { listId: l.id }) })), at),
@@ -357,7 +399,7 @@ function renderHead() {
 
   let sub = "";
   if (!searching && app.view === "myday") sub = new Intl.DateTimeFormat(lang(), { weekday: "long", month: "long", day: "numeric" }).format(model.now());
-  $("head").replaceChildren(
+  setChildren($("head"),
     h("button", { class: "icon-button side-toggle", "aria-label": t("side.menu"), title: t("side.menu"), onclick: () => document.body.classList.toggle("side-open") }, icon("menu")),
     h("div", { class: "titles" },
       h("h1", null, searching ? t("search.title", { q: app.search.trim() }) : info.title),
@@ -432,7 +474,7 @@ function taskRow(task, options) {
     oncontextmenu: (event) => taskMenu(event, task),
     onkeydown: (event) => {
       if (event.target !== event.currentTarget) return;
-      if (event.key === "Enter" || event.key === " ") select(task.id);
+      if (event.key === "Enter" || event.key === " ") select(task.id, { focus: true });
       else if (event.key === "Delete") deleteTask(task.id);
       else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
         const rows = [...$("tasks").querySelectorAll(".task")];
@@ -556,21 +598,46 @@ function growTextarea(el) {
   el.style.height = `${el.scrollHeight + 2}px`;
 }
 
+// 文字や日付を打ち込む欄
+const EDITABLE = 'textarea, input[type="text"], input[type="date"], input[type="datetime-local"], input[type="number"]';
+const CONTROLS = "button, input, select, textarea";
+let detailStale = false; // 入力の途中だったので、詳細の描き直しを見送ってある (欄を離れたときに描き直す)
+let detailEditing = null; // いま入力している欄 (入った / 出たの通知で覚える)
+let detailForce = false; // 見送っていた描き直しを、次の 1 回は必ず行う
+
 function renderDetail() {
   const panel = $("detail");
   const task = app.selected ? model.tasks.get(app.selected) : null;
   if (!task) {
     app.selected = null;
+    detailStale = false;
     panel.hidden = true;
     panel.replaceChildren();
     document.body.classList.remove("detail-open");
     return;
   }
-  // 入力の途中で描き直しても、入力中の文字とカーソルの位置を保つ
-  const active = panel.contains(document.activeElement) ? document.activeElement : null;
-  const keep = active?.dataset.focus && panel.dataset.id === task.id
-    ? { key: active.dataset.focus, value: active.value, start: active.selectionStart, end: active.selectionEnd, text: active.matches("textarea, input[type=text]") }
+  const same = panel.dataset.id === task.id && !panel.hidden;
+  const active = same && panel.contains(document.activeElement) ? document.activeElement : null;
+  // 入力の途中では描き直さない。欄を作り直すと、日付の欄は打っている位置 (年・月・日のどこか) が先頭に戻って
+  // 値が壊れ、メモは日本語入力の変換中の文字、元に戻す (Ctrl+Z) の履歴、スクロールの位置を失う。
+  // (ステップを足す欄は、足したステップをすぐ見せるために描き直す。打っている文字とカーソルは下で戻す)
+  // 入力中かどうかは、欄に入った / 出たの通知で覚えたもの (detailEditing) を先に見る。日付の欄は、年を打ち終えて
+  // 月へ移る一瞬、「いま選ばれている部品」が欄の外になるので、それだけでは判断できない
+  const editing = same && detailEditing && panel.contains(detailEditing) ? detailEditing : active?.matches(EDITABLE) ? active : null;
+  if (editing && editing.dataset.focus !== "add-step" && !detailForce) {
+    detailStale = true;
+    return;
+  }
+  detailStale = false;
+  detailForce = false;
+  // 描き直しても、キーボードで選んでいた場所・打っている文字・スクロールの位置を保つ
+  const keep = active
+    ? {
+      key: active.dataset.focus || "", index: [...panel.querySelectorAll(CONTROLS)].indexOf(active), tag: active.tagName,
+      value: active.value, start: active.selectionStart, end: active.selectionEnd, text: active.matches('textarea, input[type="text"]'),
+    }
     : null;
+  const scrollTop = same ? panel.querySelector(".detail-scroll")?.scrollTop || 0 : 0;
   panel.dataset.id = task.id;
   const today = model.today();
   const update = (patch) => model.updateTask(task.id, patch);
@@ -580,9 +647,9 @@ function renderDetail() {
     class: "detail-title", rows: 1, maxLength: 255, value: task.title, "aria-label": t("detail.title"), dataset: { focus: "title" },
     oninput: (event) => growTextarea(event.target),
     onkeydown: (event) => {
-      if (event.key === "Enter") {
+      if (event.key === "Enter" && !event.isComposing) {
         event.preventDefault();
-        event.target.blur();
+        flushDetail(); // 保存する。キーボードの位置はそのまま残す
       }
     },
     onchange: (event) => update({ title: event.target.value }),
@@ -590,13 +657,17 @@ function renderDetail() {
 
   // ステップ
   const steps = task.steps.map((step) => h("div", { class: `step${step.done ? " done" : ""}` },
-    h("button", { class: "check small", role: "checkbox", "aria-checked": String(step.done), "aria-label": t(step.done ? "task.markNotDone" : "task.markDone"), onclick: () => model.updateStep(task.id, step.id, { done: !step.done }) }, icon("check")),
+    h("button", { class: "check small", role: "checkbox", "aria-checked": String(step.done), "aria-label": t(step.done ? "task.markNotDone" : "task.markDone"), dataset: { focus: `stepcheck-${step.id}` }, onclick: () => model.updateStep(task.id, step.id, { done: !step.done }) }, icon("check")),
     h("input", {
       type: "text", class: "step-input", value: step.title, maxLength: 255, "aria-label": t("detail.stepName"), dataset: { focus: `step-${step.id}` },
       onchange: (event) => (event.target.value.trim() ? model.updateStep(task.id, step.id, { title: event.target.value }) : model.deleteStep(task.id, step.id)),
-      onkeydown: (event) => event.key === "Enter" && event.target.blur(),
+      onkeydown: (event) => {
+        if (event.key !== "Enter" || event.isComposing) return;
+        if (event.target.value.trim()) flushDetail();
+        else event.target.blur(); // 空にして Enter: ステップを消す
+      },
     }),
-    h("button", { class: "icon-button small", "aria-label": t("detail.deleteStep"), title: t("detail.deleteStep"), onclick: () => model.deleteStep(task.id, step.id) }, icon("x"))));
+    h("button", { class: "icon-button small", "aria-label": t("detail.deleteStep"), title: t("detail.deleteStep"), dataset: { focus: `stepdel-${step.id}` }, onclick: () => model.deleteStep(task.id, step.id) }, icon("x"))));
   const addStep = h("form", {
     class: "step add",
     onsubmit: (event) => {
@@ -611,10 +682,35 @@ function renderDetail() {
 
   // 今日の予定
   const inMyDay = task.myDay === today;
-  const myDay = h("button", { class: `row-button${inMyDay ? " on" : ""}`, "aria-pressed": String(inMyDay), onclick: () => toggleMyDay(task) },
+  const myDay = h("button", { class: `row-button${inMyDay ? " on" : ""}`, "aria-pressed": String(inMyDay), dataset: { focus: "myday" }, onclick: () => toggleMyDay(task) },
     icon("sun"), h("span", null, t(inMyDay ? "task.inMyDay" : "task.addMyDay")), inMyDay ? icon("x") : null);
 
-  const chip = (label, run) => h("button", { class: "chip", type: "button", onclick: run }, label);
+  const chip = (key, label, run) => h("button", { class: "chip", type: "button", dataset: { focus: key }, onclick: run }, label);
+
+  // 日付の欄。キーボードで打っている途中の値では保存しない:
+  // ・年が 4 桁そろう前 (「2」と打った時点で、欄の値は 0002 年になる)
+  // ・消して打ち直している間の空 (ここで期日を消すと、繰り返しの設定まで消える)。空は、少し待つか、欄を離れたときに保存する
+  const dateInput = (props, current, commit) => {
+    let timer = 0;
+    const apply = (el) => {
+      clearTimeout(timer);
+      if (!el.isConnected || el.value === current() || (el.value && el.value < "1900")) return;
+      commit(el.value);
+    };
+    return h("input", {
+      ...props,
+      onchange: (event) => {
+        const el = event.target;
+        clearTimeout(timer);
+        if (el.value) apply(el);
+        else timer = setTimeout(() => apply(el), 1500);
+      },
+      onblur: (event) => {
+        apply(event.target);
+        if (event.target.value !== current()) detailStale = true; // 保存しなかった値を、元の表示に戻す
+      },
+    });
+  };
   const nextMonday = addDays(today, ((8 - weekday(today)) % 7) || 7);
 
   // 通知
@@ -626,28 +722,33 @@ function renderDetail() {
   };
   const setRemind = (value) => {
     update({ remind: value });
-    if (value) askNotifications();
+    if (!value) return;
+    // 通知を止めてある場合は、アプリの中にしか出ないことを 1 度だけ知らせる
+    if ("Notification" in window && Notification.permission === "denied") {
+      if (!app.deniedShown) toast(t("remind.denied"), { ms: 9000 });
+      app.deniedShown = true;
+    } else askNotifications();
   };
   const remind = h("div", { class: "field" },
     h("label", { class: "field-label", for: "detail-remind" }, icon("bell"), t("detail.remind")),
     h("div", { class: "field-row" },
-      h("input", { type: "datetime-local", id: "detail-remind", class: "date-input", value: task.remind, dataset: { focus: "remind" }, onchange: (event) => setRemind(event.target.value) }),
-      task.remind ? h("button", { class: "icon-button small", "aria-label": t("detail.clear"), title: t("detail.clear"), onclick: () => setRemind("") }, icon("x")) : null),
+      dateInput({ type: "datetime-local", id: "detail-remind", class: "date-input", max: "9999-12-31T23:59", value: task.remind, dataset: { focus: "remind" } }, () => task.remind, setRemind),
+      task.remind ? h("button", { class: "icon-button small", "aria-label": t("detail.clear"), title: t("detail.clear"), dataset: { focus: "remind-clear" }, onclick: () => setRemind("") }, icon("x")) : null),
     task.remind ? null : h("div", { class: "chips" },
-      model.now().getHours() < 20 ? chip(t("detail.laterToday"), () => setRemind(laterToday())) : null,
-      chip(t("detail.tomorrow"), () => setRemind(remindAt(addDays(today, 1), 9))),
-      chip(t("detail.nextWeek"), () => setRemind(remindAt(nextMonday, 9)))));
+      model.now().getHours() < 20 ? chip("remind-later", t("detail.laterToday"), () => setRemind(laterToday())) : null,
+      chip("remind-tomorrow", t("detail.tomorrow"), () => setRemind(remindAt(addDays(today, 1), 9))),
+      chip("remind-week", t("detail.nextWeek"), () => setRemind(remindAt(nextMonday, 9)))));
 
   // 期日
   const due = h("div", { class: "field" },
     h("label", { class: "field-label", for: "detail-due" }, icon("calendar"), t("detail.due")),
     h("div", { class: "field-row" },
-      h("input", { type: "date", id: "detail-due", class: `date-input${!task.done && task.due && task.due < today ? " overdue" : ""}`, value: task.due, dataset: { focus: "due" }, onchange: (event) => update({ due: event.target.value }) }),
-      task.due ? h("button", { class: "icon-button small", "aria-label": t("detail.clear"), title: t("detail.clear"), onclick: () => update({ due: "" }) }, icon("x")) : null),
+      dateInput({ type: "date", id: "detail-due", class: `date-input${!task.done && task.due && task.due < today ? " overdue" : ""}`, max: "9999-12-31", value: task.due, dataset: { focus: "due" } }, () => task.due, (value) => update({ due: value })),
+      task.due ? h("button", { class: "icon-button small", "aria-label": t("detail.clear"), title: t("detail.clear"), dataset: { focus: "due-clear" }, onclick: () => update({ due: "" }) }, icon("x")) : null),
     task.due ? null : h("div", { class: "chips" },
-      chip(t("detail.today"), () => update({ due: today })),
-      chip(t("detail.tomorrow"), () => update({ due: addDays(today, 1) })),
-      chip(t("detail.nextWeek"), () => update({ due: nextMonday }))));
+      chip("due-today", t("detail.today"), () => update({ due: today })),
+      chip("due-tomorrow", t("detail.tomorrow"), () => update({ due: addDays(today, 1) })),
+      chip("due-week", t("detail.nextWeek"), () => update({ due: nextMonday }))));
 
   // 繰り返し
   const repeat = task.repeat;
@@ -692,7 +793,7 @@ function renderDetail() {
       repeat.unit === "week" ? h("div", { class: "weekdays", role: "group", "aria-label": t("repeat.onDays") },
         [0, 1, 2, 3, 4, 5, 6].map((d) => {
           const on = (repeat.days || []).includes(d);
-          return h("button", { class: `day${on ? " on" : ""}`, type: "button", "aria-pressed": String(on), onclick: () => {
+          return h("button", { class: `day${on ? " on" : ""}`, type: "button", "aria-pressed": String(on), dataset: { focus: `day-${d}` }, onclick: () => {
             const days = on ? repeat.days.filter((x) => x !== d) : [...(repeat.days || []), d].sort();
             setRepeat({ ...repeat, days: days.length ? days : undefined });
           } }, names[d]);
@@ -722,31 +823,35 @@ function renderDetail() {
   panel.replaceChildren(
     h("div", { class: "detail-scroll" },
       h("div", { class: `detail-head${task.done ? " done" : ""}` },
-        h("button", { class: "check", role: "checkbox", "aria-checked": String(task.done), "aria-label": t(task.done ? "task.markNotDone" : "task.markDone"), onclick: () => toggleDone(task.id) }, icon("check")),
+        h("button", { class: "check", role: "checkbox", "aria-checked": String(task.done), "aria-label": t(task.done ? "task.markNotDone" : "task.markDone"), dataset: { focus: "done" }, onclick: () => toggleDone(task.id) }, icon("check")),
         title,
-        h("button", { class: `star${task.important ? " on" : ""}`, "aria-pressed": String(task.important), "aria-label": t(task.important ? "task.unmarkImportant" : "task.markImportant"), onclick: () => update({ important: !task.important }) }, icon("star", { filled: task.important }))),
+        h("button", { class: `star${task.important ? " on" : ""}`, "aria-pressed": String(task.important), "aria-label": t(task.important ? "task.unmarkImportant" : "task.markImportant"), dataset: { focus: "star" }, onclick: () => update({ important: !task.important }) }, icon("star", { filled: task.important }))),
       h("div", { class: "steps" }, steps, addStep),
       h("div", { class: "card" }, myDay),
       h("div", { class: "card" }, remind, due, repeatField),
       h("div", { class: "card" }, listField),
       h("div", { class: "card" }, notes)),
     h("footer", { class: "detail-foot" },
-      h("button", { class: "icon-button", "aria-label": t("detail.close"), title: t("detail.close"), onclick: () => select(null) }, icon("chevron")),
+      h("button", { class: "icon-button", "aria-label": t("detail.close"), title: t("detail.close"), dataset: { focus: "close" }, onclick: () => select(null) }, icon("chevron")),
       h("span", { class: "detail-date" }, task.done && task.completedAt ? t("detail.completed", { date: fmtStamp(task.completedAt) }) : t("detail.created", { date: fmtStamp(task.created) })),
-      h("button", { class: "icon-button danger", "aria-label": t("task.delete"), title: t("task.delete"), onclick: () => deleteTask(task.id) }, icon("trash"))),
+      h("button", { class: "icon-button danger", "aria-label": t("task.delete"), title: t("task.delete"), dataset: { focus: "delete" }, onclick: () => deleteTask(task.id) }, icon("trash"))),
   );
   panel.hidden = false;
   document.body.classList.add("detail-open");
   growTextarea(title);
   growTextarea(notes);
   if (keep) {
-    const el = panel.querySelector(`[data-focus="${keep.key}"]`);
+    // 同じ部品があればそこへ。無くなっていれば (期日を入れて「今日」のボタンが消えた、など)、同じ並び順の部品へ
+    const byIndex = panel.querySelectorAll(CONTROLS)[keep.index];
+    const el = (keep.key && panel.querySelector(`[data-focus="${keep.key}"]`)) || (byIndex?.tagName === keep.tag ? byIndex : null);
     if (el) {
-      if (keep.text && keep.key !== "add-step") el.value = keep.value;
-      el.focus();
-      if (keep.text) el.setSelectionRange(keep.start, keep.end);
+      const typed = keep.text && el.dataset.focus === keep.key;
+      if (typed) el.value = keep.value;
+      el.focus({ preventScroll: true });
+      if (typed) el.setSelectionRange(keep.start, keep.end);
     }
   }
+  panel.querySelector(".detail-scroll").scrollTop = scrollTop;
 }
 
 // ---- 通知 ----
@@ -787,7 +892,7 @@ function checkReminders() {
   } else {
     systemNotification(t("remind.many", { n: due.length }), due.slice(0, 5).map((task) => task.title).join("\n"), "");
   }
-  renderTasks();
+  scheduleRender();
 }
 
 // アプリのアイコンに、期日が今日以前のタスクの数を出す
@@ -804,7 +909,10 @@ function updateBadge() {
 // ---- 自動バックアップ ----
 let backupTimer = 0;
 function scheduleBackup(ms = 4000) {
-  if (app.demo || !license.pro || backup.state !== "ok") return;
+  // 前回書けなかった場合 ("error"。フォルダーが一時的に見えなかった、など) も、次の変更でもう一度試す
+  if (app.demo || !license.pro || (backup.state !== "ok" && backup.state !== "error")) return;
+  // 中身が空のときは書かない (新しい PC でフォルダーを選んだ直後に、前の PC のバックアップを空で上書きしないため)
+  if (!model.tasks.size) return;
   clearTimeout(backupTimer);
   backupTimer = setTimeout(async () => {
     const before = backup.state;
@@ -863,15 +971,36 @@ function renderAll() {
   renderDetail();
 }
 
+// 中身が変わったあとの描き直し。ボタンを押している最中 (押して離すまで) とドラッグ中は、終わるまで待つ。
+// 押した部品が離す前に作り直されると、クリックにならないため
+// (入力欄に打ったあと別のボタンを押すと、欄を離れた瞬間に保存 → 描き直し、となってこれが起きる)
 let renderQueued = false;
+let renderWaiting = false;
+let pointerDown = false;
+let waitTimer = 0;
 function scheduleRender() {
   if (renderQueued) return;
   renderQueued = true;
   queueMicrotask(() => {
     renderQueued = false;
+    clearTimeout(waitTimer);
+    if (pointerDown || dragging) {
+      renderWaiting = true;
+      // 離した合図が届かないこともある (選択肢の一覧など、別の窓の上で離したとき)。少し待っても来なければ描き直す
+      waitTimer = setTimeout(() => {
+        pointerDown = false;
+        scheduleRender();
+      }, 1500);
+      return;
+    }
+    renderWaiting = false;
     renderAll();
     scheduleBackup();
   });
+}
+function releasePointer() {
+  pointerDown = false;
+  if (renderWaiting) setTimeout(scheduleRender, 0); // クリックの処理が済んでから
 }
 
 // dialogs.js から使うもの
@@ -892,7 +1021,7 @@ async function boot() {
   app.demo = params.has("demo");
   db.onError = () => model && renderBanner();
   await db.open();
-  const saved = await db.loadAll().catch(() => ({ lists: [], tasks: [], meta: {} }));
+  const saved = await db.loadAll();
   if (app.demo) {
     // 画面の見本用。保存しているものには触らず、見本のデータだけで動かす
     const { demoData } = await import("./demo.js");
@@ -955,18 +1084,49 @@ async function boot() {
     } else if (ctrl && event.key.toLowerCase() === "p") {
       event.preventDefault();
       printView(app.view);
+    } else if (ctrl && !event.shiftKey && event.key.toLowerCase() === "z" && !typing && lastUndo && Date.now() - lastUndo.at < 60000) {
+      event.preventDefault();
+      lastUndo.run();
     }
   });
-  window.addEventListener("scroll", closeMenu, true);
+  // 後ろの画面をスクロールしたらメニューを閉じる (メニューの中のスクロールでは閉じない)
+  window.addEventListener("scroll", (event) => event.target.closest?.(".menu") || closeMenu(), true);
   window.addEventListener("resize", closeMenu);
+
+  // 押している最中は描き直しを待つ (scheduleRender を参照)
+  document.addEventListener("pointerdown", () => (pointerDown = true), true);
+  for (const type of ["pointerup", "pointercancel", "dragend", "drop"]) document.addEventListener(type, () => setTimeout(releasePointer, 0), true);
+  document.addEventListener("pointermove", (event) => pointerDown && event.buttons === 0 && releasePointer(), true);
+  window.addEventListener("blur", releasePointer);
+  // 選択肢の一覧から選んだときは、離した合図が届かないことがある。選んだ時点で押し終わりとして扱う
+  document.addEventListener("change", (event) => event.target.matches?.("select") && releasePointer(), true);
+  // 詳細のどの欄に入力しているかを覚える。入力の途中で見送った描き直しは、欄を離れたときに行う
+  // (別のウィンドウへ切り替えただけのときは、戻ってきて続きを打てるように、まだ描き直さない)
+  $("detail").addEventListener("focusin", (event) => (detailEditing = event.target.matches(EDITABLE) ? event.target : null));
+  $("detail").addEventListener("focusout", (event) => {
+    if (event.target === detailEditing) detailEditing = null;
+    setTimeout(() => {
+      if (!detailStale || !document.hasFocus()) return;
+      detailForce = true;
+      scheduleRender();
+    }, 0);
+  });
+  // 欄を離れないままアプリを閉じたり、後ろに回したりしても、打った文字を残す
+  window.addEventListener("pagehide", flushDetail);
+  document.addEventListener("visibilitychange", () => document.visibilityState === "hidden" && flushDetail());
 
   model.onChange(scheduleRender);
   renderAll();
   if (params.has("new")) $("add-input").focus();
 
-  // Store (購入済みか) と自動バックアップは、画面を出したあとで確かめる
+  // Store (購入済みか) と自動バックアップは、画面を出したあとで確かめる。
+  // 自動バックアップの準備は Store の返事を待たない (Store につながらなくても、購入済みならすぐ使えるように)
+  const backupReady = backup.init(saved.meta.backupDir).then(() => {
+    renderBanner();
+    scheduleBackup(0);
+  });
   license.init().then(async () => {
-    await backup.init(saved.meta.backupDir);
+    await backupReady;
     renderAll();
     scheduleBackup(0);
   });
@@ -976,7 +1136,7 @@ async function boot() {
   const tick = () => {
     if (model.today() !== shownDay) {
       shownDay = model.today();
-      renderAll();
+      scheduleRender();
     }
     checkReminders();
   };

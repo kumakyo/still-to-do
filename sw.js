@@ -1,7 +1,7 @@
 // オフラインでも起動できるように、アプリのファイルを手元に保存しておく。
 // まずネットワークから取り、3 秒で取れなければ保存済みのものを使う
 // (新しい版を出したとき、古い画面と新しい部品が混ざらないようにするため)。
-const SHELL = "shell-v1";
+const SHELL = "shell-v2";
 
 const SHELL_FILES = [
   "./",
@@ -54,18 +54,20 @@ self.addEventListener("activate", (event) => {
   );
 });
 
-async function networkFirst(request) {
+async function networkFirst(request, isShell) {
   const cache = await caches.open(SHELL);
   // 画面そのものは、?view= などが付いていても同じファイル
-  const key = request.mode === "navigate" ? new URL("./", self.registration.scope).href : request;
+  const key = isShell ? new URL("./", self.registration.scope).href : request;
   try {
     const response = await Promise.race([
       // ブラウザの一時保存 (配信元の指定で 10 分) を使わず、毎回サーバーに新しい版がないか確かめる
       // (画面そのものの要求は作り直せないので、URL から作る)
-      fetch(request.mode === "navigate" ? request.url : request, { cache: "no-cache" }),
+      fetch(isShell ? request.url : request, { cache: "no-cache" }),
       new Promise((_, reject) => setTimeout(() => reject(new Error("timeout")), 3000)),
     ]);
-    if (response.ok) cache.put(key, response.clone());
+    // 画面そのものとして保存するのは HTML だけ (別のものを保存すると、オフラインのときにアプリが開かなくなる)
+    const html = (response.headers.get("content-type") || "").includes("text/html");
+    if (response.ok && (!isShell || html)) cache.put(key, response.clone());
     return response;
   } catch (error) {
     const cached = await cache.match(key);
@@ -79,12 +81,15 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(request.url);
   if (request.method !== "GET" || url.origin !== self.location.origin) return;
   if (!url.href.startsWith(self.registration.scope)) return;
-  // 画面そのもの以外のページ (privacy.html) は、そのページとして扱う
-  if (request.mode === "navigate" && /\.html$/.test(url.pathname)) {
-    event.respondWith(fetch(request).catch(() => caches.match(request)));
+  // 画面そのもの (アプリの入口の URL。?view= などが付いていてもよい) かどうか
+  const scopePath = new URL(self.registration.scope).pathname;
+  const isShell = request.mode === "navigate" && (url.pathname === scopePath || url.pathname === `${scopePath}index.html`);
+  // それ以外のページ (privacy.html など) は、そのページとして扱う
+  if (request.mode === "navigate" && !isShell) {
+    event.respondWith(fetch(request).catch(() => caches.match(request, { ignoreSearch: true }).then((cached) => cached || Response.error())));
     return;
   }
-  event.respondWith(networkFirst(request));
+  event.respondWith(networkFirst(request, isShell));
 });
 
 // 通知を押したら、アプリの画面を前に出して、そのタスクを開く

@@ -203,8 +203,7 @@ export default {
   "settings.version": "バージョン {version}",
   "settings.privacy": "プライバシー",
   "settings.disclaimer": "Still To Doは独立したアプリです。Microsoftが開発したものではなく、Microsoftとの提携関係もありません。",
-  "settings.shortcuts": "キーボード: Ctrl+Nで新しいタスク、Ctrl+Fで検索、Ctrl+Pで印刷、Deleteで選択中のタスクを削除、Escで詳細を閉じます。",
-
+  "settings.shortcuts": "キーボード: Ctrl+Nで新しいタスク、Ctrl+Fまたは/で検索、Ctrl+Pで印刷、Ctrl+Zで削除を元に戻す、Deleteで選択中のタスクを削除、Escで詳細を閉じます。",
   // ファイル
   "file.backup": "Still To Doのバックアップ",
   "file.saved": "保存しました",
@@ -231,7 +230,7 @@ export default {
   "import.helpTitle": "Microsoft To Doからタスクを取り出すには?",
   "import.help1": "Microsoftは、2027年6月30日のTo Do提供終了までに、タスクをエクスポートする方法を提供すると発表しています。エクスポートが利用できるようになったら、Still To Doもそのデータを読み込めるように更新します。",
   "import.help2": "それまでは、Microsoft To Doでリストを開き、⋯ > [リストの印刷] を選んでPDFとして保存します。PDFからタスクをコピーし、この画面の「リストを貼り付け」を使ってください。英語で印刷した場合は、行末の期限 (「… Due Mon, November 30」) も読み取られます。従来のOutlookをお使いの場合は、タスクフォルダーをCSVファイルにエクスポートし ([ファイル] > [開く/エクスポート] > [インポート/エクスポート])、そのファイルをここで選ぶこともできます。",
-  "import.pasteLabel": "タスクを1行に1件ずつ入力します。行を字下げすると、上のタスクのステップになります。",
+  "import.pasteLabel": "タスクを1行に1件ずつ入力します。行を字下げすると、上のタスクのステップになります。「# 」で始まる行はリスト名になり、その下の行はそのリストに入ります。",
   "import.pasteInto": "追加先",
   "import.continue": "続行",
   "import.found.one": "{n}件のタスクが見つかりました",

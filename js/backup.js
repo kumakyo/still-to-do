@@ -1,9 +1,12 @@
 // 自動バックアップ (Pro)。利用者が選んだフォルダー (ドキュメントや OneDrive など) に、変更のたびに書き出す。
-//   Still To Do backup.json             いつも最新の中身
-//   Still To Do backup 2027-01-06.json  その日の最後の中身。新しい順に 14 日分だけ残す
+//   Still To Do auto-backup.json             いつも最新の中身
+//   Still To Do auto-backup 2027-01-06.json  その日の最後の中身。新しい順に 14 日分だけ残す
+// 手動のバックアップ (「Still To Do backup 日付.json」) とは別の名前にしてある。同じフォルダーに手動のバックアップを
+// 置いても、上書きしたり、古いものとして消したりしない。
 // フォルダーへの書き込みの許可は、アプリを開き直すと聞き直しになることがある (state が "ask" になる)。
-const LATEST = "Still To Do backup.json";
-const DATED = /^Still To Do backup (\d{4}-\d{2}-\d{2})\.json$/;
+const LATEST = "Still To Do auto-backup.json";
+const dated = (day) => `Still To Do auto-backup ${day}.json`;
+const DATED = /^Still To Do auto-backup (\d{4}-\d{2}-\d{2})\.json$/;
 const KEEP_DAYS = 14;
 
 export const backup = {
@@ -65,17 +68,17 @@ export const backup = {
   async write(text, today) {
     if (!this.handle || this.state === "off" || this.state === "ask") return false;
     try {
-      for (const name of [LATEST, `Still To Do backup ${today}.json`]) {
+      for (const name of [LATEST, dated(today)]) {
         const file = await this.handle.getFileHandle(name, { create: true });
         const stream = await file.createWritable();
         await stream.write(text);
         await stream.close();
       }
       // 古い日付のものを消す
-      const dated = [];
-      for await (const name of this.handle.keys()) if (DATED.test(name)) dated.push(name);
-      dated.sort().reverse();
-      for (const name of dated.slice(KEEP_DAYS)) await this.handle.removeEntry(name).catch(() => {});
+      const old = [];
+      for await (const name of this.handle.keys()) if (DATED.test(name)) old.push(name);
+      old.sort().reverse();
+      for (const name of old.slice(KEEP_DAYS)) await this.handle.removeEntry(name).catch(() => {});
       this.state = "ok";
       this.error = "";
       this.lastWrite = Date.now();

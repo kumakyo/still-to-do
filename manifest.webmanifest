@@ -4,7 +4,6 @@
   "description": "A simple offline to-do list: My Day, lists, steps, due dates, reminders and repeating tasks. Your tasks stay on your PC.",
   "lang": "en",
   "dir": "ltr",
-  "id": "./",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

@@ -44,6 +44,10 @@ export const license = {
       this.reason = "no-api"; // Edge 以外のブラウザで開いている場合など
       return;
     }
+    // 前回 Store で確かめた結果。アプリとして開いているときは、Store につながらなくても (オフラインなど) これを使う。
+    // ブラウザのタブで開いているときは使わない (Store で確かめられないため)
+    const installed = ["standalone", "window-controls-overlay", "minimal-ui"].some((mode) => matchMedia(`(display-mode: ${mode})`).matches);
+    if (installed) this.pro = read(KEY_PRO) === "1";
     try {
       this._service = await window.getDigitalGoodsService(BILLING);
     } catch (e) {
@@ -57,8 +61,10 @@ export const license = {
     this.reason = "";
     this.storeAvailable = true;
     this.pro = read(KEY_PRO) === "1"; // Store に問い合わせできないとき (オフラインなど) は前回の結果を使う
-    await this.refresh();
-    await this.loadDetails();
+    // Store の返事がいつまでも来ない場合は、待つのを 8 秒でやめて先へ進む (返事が来れば、その時点で結果に反映される)
+    const wait = (work) => Promise.race([work, new Promise((resolve) => setTimeout(resolve, 8000))]);
+    await wait(this.refresh());
+    await wait(this.loadDetails());
   },
 
   // Pro の価格を Store から取る。Store に Pro がまだ出ていなければ listed が false になる

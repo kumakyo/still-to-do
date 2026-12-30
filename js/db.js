@@ -36,16 +36,23 @@ export const db = {
     this.onError?.(this.failed);
   },
 
+  // 読めなかったときは、空の中身を返して failed に理由を入れる (画面で「保存できない」と知らせるため)
   async loadAll() {
-    if (!this._db) return { lists: [], tasks: [], meta: {} };
-    const tx = this._db.transaction(["lists", "tasks", "meta"]);
-    const [lists, tasks, keys, values] = await Promise.all([
-      wait(tx.objectStore("lists").getAll()),
-      wait(tx.objectStore("tasks").getAll()),
-      wait(tx.objectStore("meta").getAllKeys()),
-      wait(tx.objectStore("meta").getAll()),
-    ]);
-    return { lists, tasks, meta: Object.fromEntries(keys.map((k, i) => [k, values[i]])) };
+    const empty = { lists: [], tasks: [], meta: {} };
+    if (!this._db) return empty;
+    try {
+      const tx = this._db.transaction(["lists", "tasks", "meta"]);
+      const [lists, tasks, keys, values] = await Promise.all([
+        wait(tx.objectStore("lists").getAll()),
+        wait(tx.objectStore("tasks").getAll()),
+        wait(tx.objectStore("meta").getAllKeys()),
+        wait(tx.objectStore("meta").getAll()),
+      ]);
+      return { lists, tasks, meta: Object.fromEntries(keys.map((k, i) => [k, values[i]])) };
+    } catch (e) {
+      this._fail(e);
+      return empty;
+    }
   },
 
   _write(kind, action) {
@@ -55,6 +62,8 @@ export const db = {
       action(tx.objectStore(kind));
       tx.onerror = () => this._fail(tx.error);
       tx.onabort = () => this._fail(tx.error);
+      // すぐに書き込みを確定させる (アプリを閉じる直前の変更も残るように)
+      tx.commit?.();
     } catch (e) {
       this._fail(e);
     }

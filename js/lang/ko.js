@@ -203,8 +203,7 @@ export default {
   "settings.version": "버전 {version}",
   "settings.privacy": "개인 정보",
   "settings.disclaimer": "Still To Do는 독립적인 앱입니다. Microsoft에서 만들지 않았으며 Microsoft와 제휴 관계가 없습니다.",
-  "settings.shortcuts": "키보드: Ctrl+N 새 작업, Ctrl+F 검색, Ctrl+P 인쇄, Delete 선택한 작업 삭제, Esc 세부 정보 닫기.",
-
+  "settings.shortcuts": "키보드: Ctrl+N 새 작업, Ctrl+F 또는 / 검색, Ctrl+P 인쇄, Ctrl+Z 삭제 실행 취소, Delete 선택한 작업 삭제, Esc 세부 정보 닫기.",
   // 파일
   "file.backup": "Still To Do 백업",
   "file.saved": "저장됨",
@@ -231,7 +230,7 @@ export default {
   "import.helpTitle": "Microsoft To Do의 작업은 어떻게 내보내나요?",
   "import.help1": "Microsoft는 To Do가 2027년 6월 30일에 종료되기 전에 작업을 내보내는 방법을 제공하겠다고 밝혔습니다. 내보내기 기능이 제공되면 Still To Do도 이를 읽을 수 있도록 업데이트됩니다.",
   "import.help2": "그때까지는 Microsoft To Do에서 목록을 열고 ⋯ > 목록 인쇄를 선택한 다음 PDF로 저장하세요. PDF에서 작업을 복사한 후 여기에서 “목록 붙여넣기”를 사용하세요. 인쇄물이 영어로 되어 있으면 줄 끝에 있는 기한(“… Due Mon, November 30”)도 인식됩니다. 클래식 Outlook을 사용한다면 작업 폴더를 CSV 파일로 내보낸 다음(파일 > 열기 및 내보내기 > 가져오기/내보내기) 여기에서 그 파일을 선택할 수도 있습니다.",
-  "import.pasteLabel": "한 줄에 작업을 하나씩 입력하세요. 줄을 들여쓰면 위 작업의 단계가 됩니다.",
+  "import.pasteLabel": "한 줄에 작업을 하나씩 입력하세요. 줄을 들여쓰면 위 작업의 단계가 됩니다. '# '로 시작하는 줄은 목록 이름이 되고, 그 아래 줄은 해당 목록에 들어갑니다.",
   "import.pasteInto": "추가할 목록",
   "import.continue": "계속",
   "import.found.one": "작업 {n}개 찾음",
